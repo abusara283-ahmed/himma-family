@@ -1,11 +1,12 @@
 {
   "name": "himma",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "همة: تحديات ونقاط تربوية للأبناء",
   "dependencies": {
     "@capacitor/android": "9.1.0",
-    "@capacitor/core": "9.1.0"
+    "@capacitor/core": "9.1.0",
+    "@capgo/capacitor-native-biometric": "9.0.0"
   },
   "devDependencies": {
     "@capacitor/assets": "4.0.0",

@@ -13,6 +13,7 @@ const $toast = document.getElementById('toast');
 const S = {
   user: null, family: null, me: null, members: [], children: [], tasks: [], logs: [], totals: {},
   rewards: [], claims: [], tab: 'today', childId: null, date: ymd(new Date()), live: false, channel: null,
+  requests: [], pinKids: new Set(), view: 'app', kidId: null, pin: '', pinCtx: null, lastActive: Date.now(), hiddenAt: 0, bioOk: false,
 };
 
 /* ---------- أدوات ---------- */
@@ -114,7 +115,7 @@ async function loadFamily() {
 async function loadData() {
   const fid = S.family.id;
   const since = addDays(today(), -70);
-  const [mem, kids, tasks, rewards, claims, totals, logs, fam] = await Promise.all([
+  const [mem, kids, tasks, rewards, claims, totals, logs, fam, reqs, pins] = await Promise.all([
     sb.from('family_members').select('user_id, display_name, role').eq('family_id', fid),
     sb.from('children').select('*').eq('family_id', fid).order('created_at'),
     sb.from('tasks').select('*').eq('family_id', fid).order('sort').order('created_at'),
@@ -123,8 +124,11 @@ async function loadData() {
     sb.from('child_totals').select('*').eq('family_id', fid),
     fetchAll(() => sb.from('task_logs').select('id, child_id, task_id, log_date, level_label, points').eq('family_id', fid).gte('log_date', since).order('log_date')),
     sb.from('families').select('*').eq('id', fid).single(),
+    sb.from('task_requests').select('*').eq('family_id', fid).or(`status.eq.pending,log_date.eq.${today()}`).order('created_at'),
+    sb.rpc('children_with_pin', { p_family: fid }),
   ]);
-  for (const r of [mem, kids, tasks, rewards, claims, totals, fam]) if (r.error) throw r.error;
+  for (const r of [mem, kids, tasks, rewards, claims, totals, fam, reqs, pins]) if (r.error) throw r.error;
+  S.requests = reqs.data; S.pinKids = new Set((pins.data || []).map(x => typeof x === 'string' ? x : x.children_with_pin));
   S.members = mem.data; S.children = kids.data.filter(c => c.active); S.tasks = tasks.data; S.rewards = rewards.data;
   S.claims = claims.data; S.logs = logs; S.family = fam.data;
   S.totals = Object.fromEntries(totals.data.map(t => [t.child_id, t.total]));
@@ -136,7 +140,7 @@ function subscribe() {
   if (S.channel) sb.removeChannel(S.channel);
   const fid = S.family.id;
   const ch = sb.channel('fam-' + fid);
-  for (const t of ['task_logs', 'children', 'tasks', 'rewards', 'reward_claims'])
+  for (const t of ['task_logs', 'children', 'tasks', 'rewards', 'reward_claims', 'task_requests'])
     ch.on('postgres_changes', { event: '*', schema: 'public', table: t, filter: `family_id=eq.${fid}` }, scheduleReload);
   ch.subscribe(st => { S.live = st === 'SUBSCRIBED'; const el = document.getElementById('sync'); if (el) { el.className = 'sync' + (S.live ? ' on' : ''); el.textContent = S.live ? 'متزامن' : 'غير متصل'; } });
   S.channel = ch;
@@ -147,13 +151,14 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 function render() {
   if (!S.user) return renderAuth();
   if (!S.family) return renderOnboard();
+  if (S.view !== 'app') return renderGate();
   const tabs = [['today', '✅', 'اليوم'], ['progress', '📈', 'التقدم'], ['tasks', '🎯', 'المهام'], ['rewards', '🎁', 'المكافآت'], ['family', '👨‍👩‍👧‍👦', 'العائلة']];
   const views = { today: viewToday, progress: viewProgress, tasks: viewTasks, rewards: viewRewards, family: viewFamily };
   $app.innerHTML = `
     <header class="top"><div class="brand"><div class="logo">ه</div><div><b>همة</b><small>${esc(S.family.name)}</small></div></div>
-      <span id="sync" class="sync${S.live ? ' on' : ''}">${S.live ? 'متزامن' : 'غير متصل'}</span></header>
+      <div class="row"><span id="sync" class="sync${S.live ? ' on' : ''}">${S.live ? 'متزامن' : 'غير متصل'}</span><button class="icon-btn" data-act="lock-now" aria-label="${isKidMode() ? 'العودة لوضع الأبناء' : 'قفل التطبيق'}">${isKidMode() ? '👧' : '🔒'}</button></div></header>
     <main>${views[S.tab]()}</main>
-    <nav class="tabs" aria-label="التنقل"><div class="in">${tabs.map(([k, e, n]) => `<button data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ''}><span class="e" aria-hidden="true">${e}</span>${n}</button>`).join('')}</div></nav>`;
+    <nav class="tabs" aria-label="التنقل"><div class="in">${tabs.map(([k, e, n]) => `<button data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ''}><span class="e" aria-hidden="true">${e}</span>${n}${k === 'today' && pendingReqs().length ? `<span class="dot">${fmtNum(pendingReqs().length)}</span>` : ''}</button>`).join('')}</div></nav>`;
 }
 
 function kidChips() {
@@ -167,7 +172,7 @@ function viewToday() {
   const tasks = tasksForChild(c);
   const dayLogs = Object.fromEntries(logsFor(c.id, S.date, S.date).map(l => [l.task_id, l]));
   const isToday = S.date === today();
-  return `${kidChips()}
+  return `${requestsCard()}${kidChips()}
     <div class="datebar"><button class="icon-btn" data-act="day" data-n="-1" aria-label="اليوم السابق">→</button>
       <div class="d">${isToday ? 'اليوم، ' : ''}${fmtDate(S.date)}</div>
       <button class="icon-btn" data-act="day" data-n="1" aria-label="اليوم التالي" ${isToday ? 'disabled' : ''}>←</button></div>
@@ -244,11 +249,12 @@ function viewRewards() {
 function viewFamily() {
   return `<h1>العائلة</h1>
     <section class="card"><div class="row between"><h2>الأبناء</h2><button class="btn" data-act="add-child">＋ ابن</button></div>
-      ${S.children.map(c => `<div class="list-item"><span style="font-size:1.6rem" aria-hidden="true">${esc(c.avatar)}</span><div class="grow"><b>${esc(c.name)}</b><div class="small muted">${ageOf(c) != null ? 'العمر ' + fmtNum(ageOf(c)) + ' سنة' : ''}</div></div><button class="btn soft" data-edit-child="${c.id}">تعديل</button></div>`).join('') || '<p class="muted">لم تُضف أبناء بعد.</p>'}</section>
+      ${S.children.map(c => `<div class="list-item"><span style="font-size:1.6rem" aria-hidden="true">${esc(c.avatar)}</span><div class="grow"><b>${esc(c.name)}</b><div class="small muted">${ageOf(c) != null ? 'العمر ' + fmtNum(ageOf(c)) + ' سنة' : ''}${S.pinKids.has(c.id) ? ' · 🔑 له رمز دخول' : ' · بلا رمز دخول'}</div></div><button class="btn soft" data-edit-child="${c.id}">تعديل</button></div>`).join('') || '<p class="muted">لم تُضف أبناء بعد.</p>'}</section>
     <section class="card"><h2>ربط جهاز أم الأبناء</h2><p class="small">تنشئ أم الأبناء حسابها في التطبيق، ثم تختار «الانضمام لعائلة» وتكتب هذا الرمز. بعدها يظهر كل ما يسجّله أحدكما على جهاز الآخر فورًا.</p>
       <div class="code">${esc(S.family.invite_code)}</div>
       <div class="row" style="margin-top:10px"><button class="btn grow" data-act="share-code">مشاركة الرمز</button>${S.me?.role === 'owner' ? `<button class="btn ghost" data-act="new-code">رمز جديد</button>` : ''}</div>
       <h3 style="margin-top:14px">الوالدان المرتبطان</h3>${S.members.map(m => `<div class="list-item">👤 <b class="grow">${esc(m.display_name)}</b><span class="small muted">${m.role === 'owner' ? 'منشئ العائلة' : 'مرتبط'}</span></div>`).join('')}</section>
+    ${securityCard()}
     <section class="card"><h2>إعدادات</h2><button class="btn soft block" data-act="rename-family">تغيير اسم العائلة</button>
       <p class="small muted">الحساب: <span class="num">${esc(S.user.email)}</span></p><button class="btn danger block" data-act="logout">تسجيل الخروج</button></section>`;
 }
@@ -281,7 +287,8 @@ function childForm(c = {}) {
   openModal(`<h2>${c.id ? 'تعديل' : 'إضافة'} ابن</h2><form id="childForm" data-id="${c.id || ''}">
     <label class="f" for="cn">الاسم</label><input class="i" id="cn" value="${esc(c.name || '')}" required>
     <label class="f" for="cy">سنة الميلاد (لتناسب المهام عمره)</label><input class="i num" id="cy" type="number" inputmode="numeric" min="1990" max="${new Date().getFullYear()}" value="${c.birth_year || ''}">
-    <label class="f">الرمز</label><div class="emojis" id="avs">${AVATARS.map(a => `<button type="button" data-av="${a}" aria-pressed="${a === av}">${a}</button>`).join('')}</div>
+    <label class="f" for="cpin">رمز دخول الابن (٤ أرقام) ${c.id && S.pinKids.has(c.id) ? '<span class="muted small">· اتركه فارغًا لإبقاء الرمز الحالي</span>' : ''}</label><input class="i num" id="cpin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" placeholder="••••">
+    <label class="f">الصورة الرمزية</label><div class="emojis" id="avs">${AVATARS.map(a => `<button type="button" data-av="${a}" aria-pressed="${a === av}">${a}</button>`).join('')}</div>
     <div class="row" style="margin-top:16px"><button class="btn grow">حفظ</button><button type="button" class="btn ghost" data-act="close">إلغاء</button></div>
     ${c.id ? `<button type="button" class="btn danger block" style="margin-top:10px" data-act="archive-child">إخفاء هذا الابن</button>` : ''}</form>`);
 }
@@ -335,9 +342,14 @@ document.addEventListener('click', e => {
   if (d.editReward) return rewardForm(S.rewards.find(r => r.id === d.editReward));
   if (d.preset) return guard(() => addPreset(PRESETS[+d.preset]));
   if (d.claim) return guard(() => claimReward(d.claim, d.child));
+  if (d.decide) return guard(() => decideRequest(d.decide, d.ok === '1'));
+  if (d.key) return guard(() => pinKey(d.key));
+  if (d.pickKid) return pickKid(d.pickKid);
+  if (d.klog) return guard(() => kidRequest(d.klog, +d.i, b));
   const a = d.act; if (!a) return;
   const acts = {
     close: closeModal,
+    ...gateActs(b, d),
     day: () => { const n = addDays(S.date, +d.n); if (n <= today()) { S.date = n; render(); } },
     'add-child': () => childForm(), 'new-task': () => taskForm(), 'new-reward': () => rewardForm(), presets: presetsSheet,
     'add-level': () => document.getElementById('lvls').insertAdjacentHTML('beforeend', levelRow()),
@@ -417,15 +429,19 @@ document.addEventListener('submit', e => {
         }
       } else if (f.id === 'createFam') {
         const { error } = await sb.rpc('create_family', { p_name: v('fn'), p_display_name: v('dn1') }); if (error) throw error;
-        await loadFamily(); S.tab = 'family'; render(); toast('أُنشئت العائلة. أضف أبناءك الآن.');
+        await loadFamily(); S.tab = 'family'; S.view = getPin() ? 'app' : 'setup'; S.pinCtx = { kind: 'setup' }; S.pin = ''; render(); toast('أُنشئت العائلة. اختر رمز القفل ثم أضف أبناءك.');
       } else if (f.id === 'joinFam') {
         const { error } = await sb.rpc('join_family', { p_code: v('jc'), p_display_name: v('dn2') }); if (error) throw error;
-        await loadFamily(); render(); toast('تم الربط بالعائلة ✓');
+        await loadFamily(); S.view = getPin() ? 'app' : 'setup'; S.pinCtx = { kind: 'setup' }; S.pin = ''; render(); toast('تم الربط بالعائلة ✓');
       } else if (f.id === 'childForm') {
         const av = f.querySelector('[data-av][aria-pressed=true]')?.dataset.av || '🌟';
         const row = { name: v('cn'), birth_year: v('cy') ? +v('cy') : null, avatar: av };
-        if (f.dataset.id) await q(sb.from('children').update(row).eq('id', f.dataset.id));
-        else { const d = await q(sb.from('children').insert({ ...row, family_id: S.family.id }).select().single()); S.childId = S.childId || d.id; }
+        const pin = v('cpin');
+        if (pin && !/^[0-9]{4}$/.test(pin)) { toast('رمز الابن يجب أن يكون ٤ أرقام'); return; }
+        let cid = f.dataset.id;
+        if (cid) await q(sb.from('children').update(row).eq('id', cid));
+        else { const d = await q(sb.from('children').insert({ ...row, family_id: S.family.id }).select().single()); cid = d.id; S.childId = S.childId || d.id; }
+        if (pin) { const { error } = await sb.rpc('set_child_pin', { p_child: cid, p_pin: pin }); if (error) throw error; }
         closeModal(); await refresh();
       } else if (f.id === 'taskForm') {
         const levels = [...f.querySelectorAll('.lvl-edit')].map(r => ({ label: r.querySelector('[name=ll]').value.trim(), points: Math.max(1, +r.querySelector('[name=lp]').value || 1) })).filter(l => l.label);
@@ -450,12 +466,243 @@ document.addEventListener('submit', e => {
   });
 });
 
+/* ---------- الدخول السريع ووضع الأبناء ---------- */
+const IDLE_MS = 5 * 60 * 1000, MAX_FAILS = 5;
+const LS = {
+  get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (_) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} },
+  del(k) { try { localStorage.removeItem(k); } catch (_) {} },
+};
+const lkey = n => `himma.${n}.${S.user ? S.user.id : 'x'}`;
+const getPin = () => LS.get(lkey('pin'));
+const isKidMode = () => !!LS.get(lkey('kidmode'));
+async function sha(t) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
+async function savePin(pin) { const salt = [...crypto.getRandomValues(new Uint8Array(12))].map(x => x.toString(16).padStart(2, '0')).join(''); LS.set(lkey('pin'), { salt, hash: await sha(salt + pin) }); LS.del(lkey('fails')); }
+async function checkPin(pin) { const p = getPin(); return !!p && p.hash === await sha(p.salt + pin); }
+const pendingReqs = () => S.requests.filter(r => r.status === 'pending');
+
+/* البصمة: إضافة البصمة في تطبيق أندرويد، وWebAuthn في المتصفح */
+const isNative = () => !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+function nativeBio() { const C = window.Capacitor; return (C.Plugins && C.Plugins.NativeBiometric) || (C.registerPlugin ? C.registerPlugin('NativeBiometric') : null); }
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function bioAvailable() {
+  try {
+    if (isNative()) { const r = await nativeBio().isAvailable({ useFallback: false }); return !!(r && r.isAvailable); }
+    return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
+  } catch (_) { return false; }
+}
+async function bioEnroll() {
+  if (isNative()) { await nativeBio().verifyIdentity({ reason: 'تفعيل الدخول بالبصمة', title: 'همة', negativeButtonText: 'إلغاء' }); LS.set(lkey('bio'), { type: 'native' }); return; }
+  const cred = await navigator.credentials.create({ publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { name: 'همة', id: location.hostname },
+    user: { id: new TextEncoder().encode(S.user.id).slice(0, 64), name: S.user.email || 'himma', displayName: S.me?.display_name || 'همة' },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' }, timeout: 60000 } });
+  LS.set(lkey('bio'), { type: 'webauthn', id: b64(cred.rawId) });
+}
+async function bioVerify() {
+  const b = LS.get(lkey('bio')); if (!b) return false;
+  if (b.type === 'native') { await nativeBio().verifyIdentity({ reason: 'افتح تطبيق همة', title: 'همة', negativeButtonText: 'استخدم الرمز' }); return true; }
+  await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname,
+    allowCredentials: [{ type: 'public-key', id: unb64(b.id) }], userVerification: 'required', timeout: 60000 } });
+  return true;
+}
+async function tryBio() {
+  if (S.view !== 'lock' || !LS.get(lkey('bio'))) return;
+  try { if (await bioVerify()) unlockParent(); } catch (_) { /* أُلغيت أو فشلت: يبقى الرمز متاحًا */ }
+}
+function unlockParent() { LS.del(lkey('fails')); S.view = 'app'; S.pin = ''; S.pinCtx = null; S.lastActive = Date.now(); render(); }
+function lockNow() { closeModal(); S.kidId = null; S.pin = ''; S.view = isKidMode() ? 'kids' : 'lock'; S.pinCtx = S.view === 'lock' ? { kind: 'unlock' } : null; render(); if (S.view === 'lock') setTimeout(tryBio, 350); }
+
+/* قفل تلقائي بعد ٥ دقائق دون استخدام أو في الخلفية */
+['pointerdown', 'keydown', 'touchstart'].forEach(ev => addEventListener(ev, () => { S.lastActive = Date.now(); }, { passive: true }));
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) S.hiddenAt = Date.now();
+  else if (S.hiddenAt && Date.now() - S.hiddenAt > IDLE_MS) autoLock();
+});
+setInterval(() => { if (Date.now() - S.lastActive > IDLE_MS) autoLock(); }, 20000);
+function autoLock() {
+  if (!S.user || !S.family || !getPin()) return;
+  if (S.view === 'app' || S.view === 'kid' || S.view === 'kidpin') { S.lastActive = Date.now(); lockNow(); }
+}
+
+/* لوحة الأرقام */
+function keypad(title, sub, extra = '') {
+  const dots = [0, 1, 2, 3].map(i => `<i class="${i < S.pin.length ? 'on' : ''}"></i>`).join('');
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'bio', '0', 'del'].map(k =>
+    k === 'bio' ? (S.pinCtx?.kind === 'unlock' && LS.get(lkey('bio')) ? `<button class="key" data-act="bio" aria-label="الدخول بالبصمة">👆</button>` : '<span></span>')
+    : k === 'del' ? `<button class="key" data-key="del" aria-label="حذف">⌫</button>`
+    : `<button class="key" data-key="${k}">${fmtNum(+k)}</button>`).join('');
+  return `<div class="gate"><div class="brand" style="justify-content:center"><div class="logo" style="width:56px;height:56px;font-size:1.7rem">ه</div></div>
+    <h1 class="center">${title}</h1><p class="muted center">${sub}</p><div class="dots" aria-label="الأرقام المدخلة">${dots}</div>
+    <div class="keypad">${keys}</div>${extra}</div>`;
+}
+async function pinKey(k) {
+  if (k === 'del') { S.pin = S.pin.slice(0, -1); return render(); }
+  if (S.pin.length >= 4) return;
+  S.pin += k; render();
+  if (S.pin.length < 4) return;
+  const pin = S.pin, ctx = S.pinCtx || {};
+  await new Promise(r => setTimeout(r, 120));
+  if (ctx.kind === 'setup' || ctx.kind === 'change') { S.pinCtx = { kind: ctx.kind + '2', first: pin }; S.pin = ''; return render(); }
+  if (ctx.kind === 'setup2' || ctx.kind === 'change2') {
+    if (pin !== ctx.first) { toast('الرمزان غير متطابقين، أعد المحاولة'); S.pinCtx = { kind: ctx.kind.slice(0, -1) }; S.pin = ''; return render(); }
+    await savePin(pin); S.pin = '';
+    if (ctx.kind === 'setup2' && await bioAvailable()) { S.pinCtx = { kind: 'offerbio' }; return render(); }
+    toast('حُفظ رمز القفل ✓'); return unlockParent();
+  }
+  if (ctx.kind === 'unlock') {
+    if (await checkPin(pin)) return unlockParent();
+    const fails = (LS.get(lkey('fails')) || 0) + 1; LS.set(lkey('fails'), fails); S.pin = '';
+    if (fails >= MAX_FAILS) { await forgotPin(true); return; }
+    toast(`رمز غير صحيح. بقيت ${fmtNum(MAX_FAILS - fails)} محاولات`); return render();
+  }
+  if (ctx.kind === 'kid') {
+    const k2 = S.children.find(c => c.id === S.kidId);
+    if (ctx.until && Date.now() < ctx.until) { S.pin = ''; toast('انتظر قليلًا ثم حاول مرة أخرى'); return render(); }
+    const { data, error } = await sb.rpc('verify_child_pin', { p_child: S.kidId, p_pin: pin });
+    if (error) throw error;
+    S.pin = '';
+    if (data) { S.view = 'kid'; S.pinCtx = null; S.lastActive = Date.now(); toast(`أهلًا يا ${k2.name} 🌟`); return render(); }
+    const fails = (ctx.fails || 0) + 1;
+    S.pinCtx = { ...ctx, fails: fails >= MAX_FAILS ? 0 : fails, until: fails >= MAX_FAILS ? Date.now() + 60000 : 0 };
+    toast(fails >= MAX_FAILS ? 'محاولات كثيرة، انتظر دقيقة' : 'الرمز غير صحيح'); return render();
+  }
+}
+async function forgotPin(tooMany) {
+  LS.del(lkey('pin')); LS.del(lkey('bio')); LS.del(lkey('fails'));
+  if (S.channel) sb.removeChannel(S.channel);
+  await sb.auth.signOut();
+  toast(tooMany ? 'خمس محاولات خاطئة: سجّل الدخول بالبريد وكلمة المرور ثم اختر رمزًا جديدًا' : 'سجّل الدخول بالبريد وكلمة المرور ثم اختر رمزًا جديدًا', 6000);
+}
+
+/* الشاشات قبل التطبيق: الإعداد، القفل، اختيار الابن، رمز الابن، واجهة الابن */
+function renderGate() {
+  const ctx = S.pinCtx || {};
+  let html = '';
+  if (S.view === 'setup' || S.view === 'change') {
+    if (ctx.kind === 'offerbio') {
+      html = `<div class="gate"><div style="font-size:3.5rem" class="center">👆</div><h1 class="center">الدخول بالبصمة</h1>
+        <p class="muted center">هل تريد فتح التطبيق بالبصمة أو الوجه بدل كتابة الرمز؟ يبقى الرمز متاحًا دائمًا.</p>
+        <button class="btn block" data-act="bio-enroll">تفعيل البصمة</button><button class="btn ghost block" style="margin-top:8px" data-act="bio-skip">ليس الآن</button></div>`;
+    } else {
+      const again = /2$/.test(ctx.kind);
+      html = keypad(again ? 'أعد كتابة الرمز' : (ctx.kind === 'change' ? 'رمز قفل جديد' : 'اختر رمز القفل'),
+        again ? 'للتأكد من الرمز' : 'رمز من ٤ أرقام تفتح به التطبيق بسرعة، ويمنع الأبناء من تسجيل النقاط من جوالك.',
+        ctx.kind.startsWith('change') ? `<button class="btn ghost block" data-act="cancel-change">إلغاء</button>` : '');
+    }
+  } else if (S.view === 'lock') {
+    const fails = LS.get(lkey('fails')) || 0;
+    html = keypad('التطبيق مقفل', `${esc(S.me?.display_name || '')}، اكتب رمزك${LS.get(lkey('bio')) ? ' أو استخدم البصمة' : ''}${fails ? ` · بقيت ${fmtNum(MAX_FAILS - fails)} محاولات` : ''}`,
+      `<div class="row" style="justify-content:center;flex-wrap:wrap"><button class="btn ghost" data-act="forgot-pin">نسيت الرمز</button>${isKidMode() ? `<button class="btn soft" data-act="to-kids">وضع الأبناء</button>` : ''}</div>`);
+  } else if (S.view === 'kids') {
+    html = `<div class="gate wide"><div class="brand" style="justify-content:center"><div class="logo" style="width:56px;height:56px;font-size:1.7rem">ه</div></div>
+      <h1 class="center">من أنت؟</h1><p class="muted center">اختر صورتك ثم اكتب رمزك</p>
+      <div class="kidgrid">${S.children.map(c => `<button class="kidcard" data-pick-kid="${c.id}" ${S.pinKids.has(c.id) ? '' : 'disabled'}>
+        <span class="av" aria-hidden="true">${esc(c.avatar)}</span><b>${esc(c.name)}</b><span class="small muted">${S.pinKids.has(c.id) ? fmtNum(weekPts(c.id)) + ' نقطة هذا الأسبوع' : 'لا يوجد رمز بعد'}</span></button>`).join('')}</div>
+      <button class="btn ghost block" style="margin-top:18px" data-act="parent-login">🔒 دخول الوالدين</button></div>`;
+  } else if (S.view === 'kidpin') {
+    const c = S.children.find(x => x.id === S.kidId);
+    html = keypad(`${esc(c.avatar)} ${esc(c.name)}`, 'اكتب رمزك', `<button class="btn ghost block" data-act="to-kids">رجوع</button>`);
+  } else if (S.view === 'kid') {
+    html = viewKid();
+  }
+  $app.innerHTML = html;
+}
+function pickKid(id) { S.kidId = id; S.view = 'kidpin'; S.pin = ''; S.pinCtx = { kind: 'kid' }; render(); }
+
+function viewKid() {
+  const c = S.children.find(x => x.id === S.kidId); if (!c) { S.view = 'kids'; return ''; }
+  const d = today(), tasks = tasksForChild(c);
+  const logs = Object.fromEntries(logsFor(c.id, d, d).map(l => [l.task_id, l]));
+  const reqs = Object.fromEntries(S.requests.filter(r => r.child_id === c.id && r.log_date === d).map(r => [r.task_id, r]));
+  const t = totalPts(c.id), r = rankOf(t);
+  return `<header class="top"><div class="brand"><div class="logo" style="background:var(--gold-soft);font-size:1.6rem">${esc(c.avatar)}</div><div><b>${esc(c.name)}</b><small>${r.e} ${r.name}</small></div></div>
+      <button class="btn ghost" data-act="to-kids">خروج</button></header>
+    <section class="card hero"><div class="stat" style="margin:0"><div style="background:rgba(255,255,255,.12)"><b>${fmtNum(weekPts(c.id))}</b><span class="small">هذا الأسبوع</span></div><div style="background:rgba(255,255,255,.12)"><b>${fmtNum(streak(c.id))}</b><span class="small">أيام متتالية</span></div><div style="background:rgba(255,255,255,.12)"><b>${fmtNum(t)}</b><span class="small">المجموع</span></div></div>
+      ${r.next ? `<p class="small" style="margin:.6em 0 0">باقي ${fmtNum(r.next.min - t)} نقطة لتصبح «${r.next.name}» ${r.next.e}</p>` : ''}</section>
+    <h2>مهام اليوم</h2><p class="muted small">اختر ما أنجزته بصدق، ويعتمده أحد والديك.</p>
+    ${tasks.map(tk => {
+      const lg = logs[tk.id], rq = reqs[tk.id];
+      const state = lg ? `<span class="done-tag">✓ اعتُمدت: ${fmtNum(lg.points)} نقطة</span>` : rq && rq.status === 'pending' ? `<span class="wait-tag">⏳ بانتظار موافقة والديك</span>` : rq && rq.status === 'rejected' ? `<span class="muted small">لم تُعتمد، تحدّث مع والديك</span>` : `<span class="muted small">لم تُسجَّل بعد</span>`;
+      return `<section class="card task"><div class="head"><div class="ic" aria-hidden="true">${esc(tk.icon)}</div><div class="grow"><h3>${esc(tk.title)}</h3>${state}</div></div>
+        ${lg ? '' : `<div class="levels">${tk.levels.map((lv, i) => `<button class="lvl" data-klog="${tk.id}" data-i="${i}" aria-pressed="${!!rq && rq.status === 'pending' && rq.level_label === lv.label}"><span>${esc(lv.label)}</span><b>${fmtNum(lv.points)}</b></button>`).join('')}</div>`}</section>`;
+    }).join('') || '<div class="card empty">لا توجد مهام اليوم.</div>'}
+    <section class="card"><h3>شاراتي</h3><div class="badges">${badgesOf(c.id).map(b => `<span class="badge${b.on ? '' : ' off'}">${b.e} ${b.name}</span>`).join('')}</div></section>`;
+}
+async function kidRequest(taskId, i, btn) {
+  const c = S.kidId, t = S.tasks.find(x => x.id === taskId), lv = t.levels[i], d = today();
+  const ex = S.requests.find(r => r.child_id === c && r.task_id === taskId && r.log_date === d);
+  btn.disabled = true;
+  if (ex && ex.status === 'pending' && ex.level_label === lv.label) {
+    await q(sb.from('task_requests').delete().eq('id', ex.id));
+    S.requests = S.requests.filter(r => r !== ex); toast('أُلغي الطلب');
+  } else {
+    const row = { family_id: S.family.id, child_id: c, task_id: taskId, log_date: d, level_label: lv.label, points: lv.points, status: 'pending', decided_by: null, decided_at: null };
+    const data = await q(sb.from('task_requests').upsert(row, { onConflict: 'child_id,task_id,log_date' }).select().single());
+    S.requests = S.requests.filter(r => r !== ex).concat(data);
+    toast(`أحسنت! أُرسل إنجازك لوالديك ليعتمداه${t.motivation ? '\n' + t.motivation : ''}`, 5000);
+  }
+  render();
+}
+
+function requestsCard() {
+  const list = pendingReqs(); if (!list.length) return '';
+  return `<section class="card reqs"><h2>⏳ بانتظار موافقتك (${fmtNum(list.length)})</h2>
+    ${list.map(r => { const c = S.children.find(x => x.id === r.child_id), t = S.tasks.find(x => x.id === r.task_id); if (!c || !t) return '';
+      return `<div class="list-item"><span style="font-size:1.5rem" aria-hidden="true">${esc(c.avatar)}</span><div class="grow"><b>${esc(c.name)}</b>: ${esc(t.title)}
+        <div class="small muted">${esc(r.level_label)} · ${fmtNum(r.points)} نقطة${r.log_date !== today() ? ' · ' + fmtDate(r.log_date) : ''}</div></div>
+        <button class="icon-btn ok" data-decide="${r.id}" data-ok="1" aria-label="اعتماد">✓</button><button class="icon-btn no" data-decide="${r.id}" data-ok="0" aria-label="رفض">✕</button></div>`; }).join('')}</section>`;
+}
+async function decideRequest(id, ok) {
+  const { error } = await sb.rpc('decide_request', { p_request: id, p_approve: ok }); if (error) throw error;
+  await refresh(); toast(ok ? 'اعتُمد الإنجاز ✓' : 'رُفض الطلب');
+}
+
+function securityCard() {
+  const bio = LS.get(lkey('bio'));
+  return `<section class="card"><h2>الأمان والدخول السريع</h2>
+    <p class="small muted">يُقفل التطبيق تلقائيًا بعد ٥ دقائق دون استخدام، ويُفتح برمزك أو بالبصمة. خمس محاولات خاطئة تعيد تسجيل الدخول بالبريد.</p>
+    <div class="row wrap"><button class="btn soft grow" data-act="change-pin">تغيير رمز القفل</button>
+      ${S.bioOk ? (bio ? `<button class="btn ghost grow" data-act="bio-off">إيقاف البصمة</button>` : `<button class="btn soft grow" data-act="bio-enroll">تفعيل البصمة</button>`) : ''}</div>
+    <h3 style="margin-top:14px">وضع الأبناء على هذا الجهاز</h3>
+    <p class="small muted">مناسب لجهاز البيت: يدخل كل ابن بصورته ورمزه، ويرى نقاطه، ويسجّل ما أنجزه ليعتمده أحدكما. عيّن رمز كل ابن من زر «تعديل» بجانب اسمه.</p>
+    <button class="btn ${isKidMode() ? 'danger' : ''} block" data-act="toggle-kidmode">${isKidMode() ? 'إيقاف وضع الأبناء على هذا الجهاز' : 'تفعيل وضع الأبناء على هذا الجهاز'}</button></section>`;
+}
+
+function gateActs(b, d) {
+  return {
+    'lock-now': lockNow,
+    bio: () => tryBio(),
+    'bio-enroll': () => guard(async () => { try { await bioEnroll(); toast('فُعّلت البصمة ✓'); } catch (e) { toast('لم تُفعَّل البصمة'); } if (S.view !== 'app') unlockParent(); else render(); }),
+    'bio-skip': () => { toast('حُفظ رمز القفل ✓'); unlockParent(); },
+    'bio-off': () => { LS.del(lkey('bio')); render(); toast('أُوقفت البصمة'); },
+    'forgot-pin': () => { if (confirm('ستحتاج إلى البريد وكلمة المرور لاختيار رمز جديد. متابعة؟')) guard(() => forgotPin(false)); },
+    'change-pin': () => { S.view = 'change'; S.pinCtx = { kind: 'change' }; S.pin = ''; render(); },
+    'cancel-change': () => { S.view = 'app'; S.pinCtx = null; S.pin = ''; render(); },
+    'to-kids': () => { S.view = 'kids'; S.kidId = null; S.pin = ''; S.pinCtx = null; render(); },
+    'parent-login': () => { S.view = 'lock'; S.pin = ''; S.pinCtx = { kind: 'unlock' }; render(); setTimeout(tryBio, 350); },
+    'toggle-kidmode': () => {
+      if (isKidMode()) { LS.del(lkey('kidmode')); toast('أُوقف وضع الأبناء'); return render(); }
+      if (!S.children.some(c => S.pinKids.has(c.id))) return toast('عيّن رمزًا لابن واحد على الأقل أولًا من زر «تعديل»', 5000);
+      LS.set(lkey('kidmode'), true); toast('فُعّل وضع الأبناء'); lockNow();
+    },
+  };
+}
+bioAvailable().then(v => { S.bioOk = v; });
+
 /* ---------- بدء التشغيل ---------- */
 async function onSession(session) {
   S.user = session?.user || null;
   if (!S.user) { S.family = null; if (S.channel) { sb.removeChannel(S.channel); S.channel = null; } return render(); }
   $app.innerHTML = '<div class="empty">جارٍ التحميل…</div>';
-  await guard(loadFamily); render();
+  await guard(loadFamily);
+  S.view = 'app';
+  if (S.family) S.view = !getPin() ? 'setup' : isKidMode() ? 'kids' : 'lock';
+  if (S.view === 'setup') S.pinCtx = { kind: 'setup' };
+  if (S.view === 'lock') { S.pinCtx = { kind: 'unlock' }; setTimeout(tryBio, 350); }
+  S.pin = ''; render();
 }
 sb.auth.onAuthStateChange((ev, session) => {
   if (ev === 'PASSWORD_RECOVERY') {

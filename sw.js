@@ -1,4 +1,4 @@
-const V='himma-v1';
+const V='himma-v2';
 const ASSETS=['./','index.html','styles.css','app.js','config.js','vendor/supabase.js','manifest.webmanifest','icons/icon.svg','icons/icon-192.png',
 'vendor/fonts/tajawal-arabic-400-normal.woff2','vendor/fonts/tajawal-arabic-500-normal.woff2','vendor/fonts/tajawal-arabic-700-normal.woff2','vendor/fonts/tajawal-arabic-800-normal.woff2','vendor/fonts/tajawal-latin-400-normal.woff2','vendor/fonts/tajawal-latin-700-normal.woff2'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(ASSETS)));self.skipWaiting();});
