@@ -5,3 +5,5 @@
 - الواجهة: HTML وJavaScript بلا بناء، تُنشر على GitHub Pages.
 - البيانات: Supabase (مخطط القاعدة في `schema.sql`).
 - المفتاح الموجود في `config.js` مفتاح عام مخصص للمتصفح، والحماية عبر صلاحيات الصفوف في القاعدة.
+
+الرابط: https://abusara283-ahmed.github.io/himma-family/
