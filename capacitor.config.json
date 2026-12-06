@@ -1,0 +1,6 @@
+{
+  "appId": "com.abusara.himma",
+  "appName": "همة",
+  "webDir": "www",
+  "android": { "allowMixedContent": false }
+}
