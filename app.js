@@ -10,10 +10,20 @@ const $modal = document.getElementById('modal');
 const $sheet = $modal.querySelector('.sheet');
 const $toast = document.getElementById('toast');
 
+/* رمز الدعوة من الباركود: ?join=ABC123 */
+const SITE = cfg.siteUrl || (location.origin + location.pathname);
+(() => {
+  const u = new URL(location.href), j = (u.searchParams.get('join') || '').trim().toUpperCase();
+  if (/^[A-Z0-9]{4,10}$/.test(j)) { try { localStorage.setItem('himma.join', j); } catch (_) {} }
+  if (u.searchParams.has('join')) { u.searchParams.delete('join'); history.replaceState(null, '', u.pathname + u.search + u.hash); }
+})();
+const pendingJoin = () => { try { return localStorage.getItem('himma.join') || ''; } catch (_) { return ''; } };
+const clearJoin = () => { try { localStorage.removeItem('himma.join'); } catch (_) {} };
+
 const S = {
   user: null, family: null, me: null, members: [], children: [], tasks: [], logs: [], totals: {},
   rewards: [], claims: [], tab: 'today', childId: null, date: ymd(new Date()), live: false, channel: null,
-  requests: [], pinKids: new Set(), view: 'app', kidId: null, pin: '', pinCtx: null, lastActive: Date.now(), hiddenAt: 0, bioOk: false,
+  requests: [], pinKids: new Set(), view: 'app', kidId: null, pin: '', pinCtx: null, lastActive: Date.now(), hiddenAt: 0, bioOk: false, update: null,
 };
 
 /* ---------- أدوات ---------- */
@@ -157,7 +167,7 @@ function render() {
   $app.innerHTML = `
     <header class="top"><div class="brand"><div class="logo">ه</div><div><b>همة</b><small>${esc(S.family.name)}</small></div></div>
       <div class="row"><span id="sync" class="sync${S.live ? ' on' : ''}">${S.live ? 'متزامن' : 'غير متصل'}</span><button class="icon-btn" data-act="lock-now" aria-label="${isKidMode() ? 'العودة لوضع الأبناء' : 'قفل التطبيق'}">${isKidMode() ? '👧' : '🔒'}</button></div></header>
-    <main>${views[S.tab]()}</main>
+    ${updateBanner()}<main>${views[S.tab]()}</main>
     <nav class="tabs" aria-label="التنقل"><div class="in">${tabs.map(([k, e, n]) => `<button data-tab="${k}" ${S.tab === k ? 'aria-current="page"' : ''}><span class="e" aria-hidden="true">${e}</span>${n}${k === 'today' && pendingReqs().length ? `<span class="dot">${fmtNum(pendingReqs().length)}</span>` : ''}</button>`).join('')}</div></nav>`;
 }
 
@@ -250,19 +260,23 @@ function viewFamily() {
   return `<h1>العائلة</h1>
     <section class="card"><div class="row between"><h2>الأبناء</h2><button class="btn" data-act="add-child">＋ ابن</button></div>
       ${S.children.map(c => `<div class="list-item"><span style="font-size:1.6rem" aria-hidden="true">${esc(c.avatar)}</span><div class="grow"><b>${esc(c.name)}</b><div class="small muted">${ageOf(c) != null ? 'العمر ' + fmtNum(ageOf(c)) + ' سنة' : ''}${S.pinKids.has(c.id) ? ' · 🔑 له رمز دخول' : ' · بلا رمز دخول'}</div></div><button class="btn soft" data-edit-child="${c.id}">تعديل</button></div>`).join('') || '<p class="muted">لم تُضف أبناء بعد.</p>'}</section>
-    <section class="card"><h2>ربط جهاز أم الأبناء</h2><p class="small">تنشئ أم الأبناء حسابها في التطبيق، ثم تختار «الانضمام لعائلة» وتكتب هذا الرمز. بعدها يظهر كل ما يسجّله أحدكما على جهاز الآخر فورًا.</p>
+    <section class="card"><h2>ربط جهاز أم الأبناء</h2><p class="small">تمسح أم الأبناء هذا الباركود بكاميرا جوالها، فتفتح صفحة همة وتنشئ حسابها ببريدها مرة واحدة، ثم تنضم للعائلة مباشرة. بعدها يظهر كل ما يسجّله أحدكما على جهاز الآخر فورًا.</p>
+      <div class="qr" role="img" aria-label="باركود الانضمام للعائلة">${qrSvg(joinUrl())}</div>
+      <p class="small muted center">أو تكتب الرمز يدويًا في «الانضمام لعائلة»:</p>
       <div class="code">${esc(S.family.invite_code)}</div>
       <div class="row" style="margin-top:10px"><button class="btn grow" data-act="share-code">مشاركة الرمز</button>${S.me?.role === 'owner' ? `<button class="btn ghost" data-act="new-code">رمز جديد</button>` : ''}</div>
       <h3 style="margin-top:14px">الوالدان المرتبطان</h3>${S.members.map(m => `<div class="list-item">👤 <b class="grow">${esc(m.display_name)}</b><span class="small muted">${m.role === 'owner' ? 'منشئ العائلة' : 'مرتبط'}</span></div>`).join('')}</section>
     ${securityCard()}
     <section class="card"><h2>إعدادات</h2><button class="btn soft block" data-act="rename-family">تغيير اسم العائلة</button>
-      <p class="small muted">الحساب: <span class="num">${esc(S.user.email)}</span></p><button class="btn danger block" data-act="logout">تسجيل الخروج</button></section>`;
+      <p class="small muted">الحساب: <span class="num">${esc(S.user.email)}</span></p>
+      ${versionRow()}<button class="btn danger block" data-act="logout">تسجيل الخروج</button></section>`;
 }
 
-function renderAuth(mode = renderAuth.mode || 'login') {
+function renderAuth(mode = renderAuth.mode || (pendingJoin() ? 'signup' : 'login')) {
   renderAuth.mode = mode;
   $app.innerHTML = `<div class="auth"><div class="center"><div class="brand" style="justify-content:center"><div class="logo" style="width:64px;height:64px;font-size:2rem">ه</div></div>
       <h1 style="margin-top:12px">همة</h1><p class="muted">تحديات ونقاط تربوية للأبناء، يتابعها الوالدان معًا</p></div>
+    ${pendingJoin() ? `<div class="card invite">📩 <b>لديك دعوة للانضمام إلى عائلة.</b><br><span class="small">أنشئ حسابك ببريدك مرة واحدة، أو سجّل الدخول إن كان لك حساب، وسيتم الربط بالعائلة مباشرة.</span></div>` : ''}
     <div class="card"><div class="seg" role="group"><button data-mode="login" aria-pressed="${mode === 'login'}">تسجيل الدخول</button><button data-mode="signup" aria-pressed="${mode === 'signup'}">حساب جديد</button></div>
       <form id="authForm"><label class="f" for="em">البريد الإلكتروني</label><input class="i num" id="em" type="email" autocomplete="email" required dir="ltr">
         <label class="f" for="pw">كلمة المرور</label><input class="i" id="pw" type="password" minlength="6" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required dir="ltr">
@@ -271,6 +285,15 @@ function renderAuth(mode = renderAuth.mode || 'login') {
 }
 
 function renderOnboard() {
+  const j = pendingJoin();
+  if (j) {
+    $app.innerHTML = `<div class="auth"><h1>الانضمام إلى العائلة 🌱</h1><p class="muted">بقيت خطوة واحدة: اكتب اسمك كما سيظهر لبقية العائلة.</p>
+      <form class="card" id="joinFam"><input type="hidden" id="jc" value="${esc(j)}"><div class="code" style="margin-bottom:6px">${esc(j)}</div>
+        <label class="f" for="dn2">اسمك كما يظهر</label><input class="i" id="dn2" placeholder="مثال: أم سارة" required autofocus>
+        <button class="btn block" style="margin-top:12px">انضمام الآن</button></form>
+      <button class="btn ghost block" data-act="skip-join">لا، أريد إنشاء عائلة جديدة</button></div>`;
+    return;
+  }
   $app.innerHTML = `<div class="auth"><h1>أهلًا بك في همة 🌱</h1><p class="muted">ابدأ عائلة جديدة، أو انضم لعائلة أنشأها الطرف الآخر.</p>
     <form class="card" id="createFam"><h2>عائلة جديدة</h2><label class="f" for="fn">اسم العائلة</label><input class="i" id="fn" placeholder="مثال: أسرة أبي سارة" required>
       <label class="f" for="dn1">اسمك كما يظهر</label><input class="i" id="dn1" placeholder="مثال: أبو سارة" required>
@@ -358,7 +381,8 @@ document.addEventListener('click', e => {
     'delete-task': () => guard(async () => { if (!confirm('حذف المهمة وكل نقاطها المسجلة؟ يمكنك بدلًا من ذلك إيقافها.')) return; await q(sb.from('tasks').delete().eq('id', b.form.dataset.id)); closeModal(); await refresh(); }),
     'archive-reward': () => guard(async () => { await q(sb.from('rewards').update({ active: false }).eq('id', b.form.dataset.id)); closeModal(); await refresh(); }),
     'edit-goal': editGoal, 'rename-family': renameFamily,
-    'share-code': shareCode, 'new-code': () => guard(async () => { if (!confirm('إنشاء رمز جديد؟ الرمز القديم يتوقف، ومن ارتبط سابقًا يبقى مرتبطًا.')) return; const { error } = await sb.rpc('regenerate_invite_code', { p_family: S.family.id }); if (error) throw error; await refresh(); }),
+    'share-code': shareCode, 'skip-join': () => { clearJoin(); render(); },
+    'get-update': openUpdate, 'check-update': () => guard(() => checkUpdate(true)), 'new-code': () => guard(async () => { if (!confirm('إنشاء رمز جديد؟ الرمز القديم يتوقف، ومن ارتبط سابقًا يبقى مرتبطًا.')) return; const { error } = await sb.rpc('regenerate_invite_code', { p_family: S.family.id }); if (error) throw error; await refresh(); }),
     logout: () => guard(async () => { if (S.channel) sb.removeChannel(S.channel); await sb.auth.signOut(); }),
     forgot: () => guard(async () => { const em = document.getElementById('em').value.trim(); if (!em) return toast('اكتب بريدك أولًا'); const { error } = await sb.auth.resetPasswordForEmail(em, { redirectTo: location.origin + location.pathname }); if (error) throw error; toast('أرسلنا رابط استعادة كلمة المرور إلى بريدك'); }),
   };
@@ -407,7 +431,7 @@ function renameFamily() {
     <div class="row" style="margin-top:14px"><button class="btn grow">حفظ</button><button type="button" class="btn ghost" data-act="close">إلغاء</button></div></form>`);
 }
 async function shareCode() {
-  const text = `انضم إلى عائلتنا في تطبيق همة.\nالرابط: ${location.origin + location.pathname}\nرمز العائلة: ${S.family.invite_code}`;
+  const text = `انضم إلى عائلتنا في تطبيق همة.\nافتح الرابط للانضمام مباشرة: ${joinUrl()}\nرمز العائلة: ${S.family.invite_code}`;
   if (navigator.share) { try { await navigator.share({ title: 'همة', text }); } catch (_) {} }
   else { await navigator.clipboard.writeText(text); toast('نُسخ الرمز والرابط'); }
 }
@@ -432,7 +456,7 @@ document.addEventListener('submit', e => {
         await loadFamily(); S.tab = 'family'; S.view = getPin() ? 'app' : 'setup'; S.pinCtx = { kind: 'setup' }; S.pin = ''; render(); toast('أُنشئت العائلة. اختر رمز القفل ثم أضف أبناءك.');
       } else if (f.id === 'joinFam') {
         const { error } = await sb.rpc('join_family', { p_code: v('jc'), p_display_name: v('dn2') }); if (error) throw error;
-        await loadFamily(); S.view = getPin() ? 'app' : 'setup'; S.pinCtx = { kind: 'setup' }; S.pin = ''; render(); toast('تم الربط بالعائلة ✓');
+        clearJoin(); await loadFamily(); S.view = getPin() ? 'app' : 'setup'; S.pinCtx = { kind: 'setup' }; S.pin = ''; render(); toast('تم الربط بالعائلة ✓');
       } else if (f.id === 'childForm') {
         const av = f.querySelector('[data-av][aria-pressed=true]')?.dataset.av || '🌟';
         const row = { name: v('cn'), birth_year: v('cy') ? +v('cy') : null, avatar: av };
@@ -691,6 +715,51 @@ function gateActs(b, d) {
   };
 }
 bioAvailable().then(v => { S.bioOk = v; });
+
+/* ---------- الباركود ---------- */
+function joinUrl() { return `${SITE}?join=${encodeURIComponent(S.family.invite_code)}`; }
+function qrSvg(text) {
+  if (typeof qrcode !== 'function') return '';
+  const qr = qrcode(0, 'M'); qr.addData(text); qr.make();
+  return qr.createSvgTag({ cellSize: 6, margin: 3, scalable: true });
+}
+
+/* ---------- التحديث التلقائي ---------- */
+const REPO = 'abusara283-ahmed/himma-family';
+const APK_URL = `https://github.com/${REPO}/releases/latest/download/himma.apk`;
+const verNum = v => { const m = String(v || '').match(/(\d+)\.(\d+)/); return m ? +m[1] * 10000 + +m[2] : 0; };
+async function appVersion() {
+  const P = isNative() && (window.Capacitor.Plugins?.App || window.Capacitor.registerPlugin?.('App'));
+  if (!P) return null;
+  try { return (await P.getInfo()).version; } catch (_) { return null; }
+}
+async function checkUpdate(manual) {
+  const cur = await appVersion();
+  if (!cur) { if (manual) toast('أنت تستخدم أحدث نسخة من الموقع تلقائيًا ✓'); return; }
+  const cache = LS.get('himma.update'), fresh = cache && Date.now() - cache.at < 6 * 3600e3;
+  let latest = fresh && !manual ? cache.tag : null;
+  if (!latest) {
+    const r = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json' } });
+    if (!r.ok) { if (manual) toast('تعذّر التحقق من التحديثات الآن'); return; }
+    latest = (await r.json()).tag_name; LS.set('himma.update', { at: Date.now(), tag: latest });
+  }
+  S.update = verNum(latest) > verNum(cur) ? { cur, latest: latest.replace(/^v/, '') } : null;
+  S.appVer = cur;
+  if (manual && !S.update) toast(`لديك أحدث نسخة (${cur}) ✓`);
+  if (S.view === 'app' && S.user && S.family) render();
+}
+function updateBanner() {
+  if (!S.update) return '';
+  return `<div class="update-bar" role="status"><span>⬆️ تحديث متوفر: <span style="white-space:nowrap">النسخة <bdi class="num">${esc(S.update.latest)}</bdi></span></span><button class="btn" data-act="get-update">تحديث</button></div>`;
+}
+function versionRow() {
+  return `<div class="row between" style="margin:8px 0"><span class="small muted">${S.appVer ? 'نسخة التطبيق: <span class="num">' + esc(S.appVer) + '</span>' : 'الواجهة تتحدّث تلقائيًا'}</span>${S.appVer ? '<button class="btn ghost" data-act="check-update">التحقق من التحديثات</button>' : ''}</div>`;
+}
+function openUpdate() {
+  toast('يُنزَّل ملف التحديث الآن. افتحه من الإشعارات ثم اضغط «تثبيت»، وتبقى بياناتك كما هي.', 8000);
+  setTimeout(() => { location.href = APK_URL; }, 400);
+}
+setTimeout(() => checkUpdate(false).catch(() => {}), 2500);
 
 /* ---------- بدء التشغيل ---------- */
 async function onSession(session) {

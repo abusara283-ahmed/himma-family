@@ -131,3 +131,11 @@ nav.tabs button[aria-current=page]{color:var(--pri)}
 .icon-btn.no{color:var(--danger);border-color:var(--danger)}
 nav.tabs button{position:relative}
 nav.tabs .dot{position:absolute;top:6px;inset-inline-end:calc(50% - 26px);background:var(--danger);color:#fff;border-radius:999px;font-size:.7rem;min-width:20px;height:20px;line-height:20px;padding:0 5px}
+
+/* باركود الانضمام والتحديث */
+.qr{width:min(240px,70vw);margin:10px auto;background:#fff;border-radius:16px;padding:6px;border:1px solid var(--line)}
+.qr svg{display:block;width:100%;height:auto}
+.center{text-align:center}
+.invite{background:#eaf5f1;border-color:#bfe1d6;line-height:1.7}
+.update-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 16px 0;padding:10px 14px;border-radius:14px;background:#fff6dd;border:1px solid #f0d58a;font-weight:700}
+.update-bar .btn{min-height:44px}

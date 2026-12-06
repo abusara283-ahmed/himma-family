@@ -30,7 +30,7 @@ jobs:
       - name: تجهيز ملفات الويب
         run: |
           mkdir -p www
-          cp -r index.html app.js styles.css config.js sw.js manifest.webmanifest icons vendor www/
+          cp -r index.html offline.html app.js styles.css config.js sw.js manifest.webmanifest icons vendor www/
 
       - name: إنشاء مشروع أندرويد
         run: |
@@ -58,6 +58,8 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk ../himma-v1.${{ github.run_number }}.apk
+          # اسم ثابت يستخدمه زر «تحديث» داخل التطبيق
+          cp app/build/outputs/apk/debug/app-debug.apk ../himma.apk
 
       - uses: actions/upload-artifact@v4
         with:
@@ -72,5 +74,7 @@ jobs:
           body: |
             ملف تثبيت تطبيق همة لأجهزة أندرويد.
             نزّل الملف himma-v1.${{ github.run_number }}.apk من الأسفل وافتحه على الجوال.
-          files: himma-v1.*.apk
+          files: |
+            himma-v1.*.apk
+            himma.apk
           make_latest: true
